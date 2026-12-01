@@ -2,8 +2,12 @@
 
 **Make any working oTree project run in your lab with one click.** Point it at your project and it wires up Postgres, per-seat participant links, and the experiment room, then starts the server ready for participants.
 
+Quick guide (PDF): [docs/Using_oTree_Lab_Launcher.pdf](docs/Using_oTree_Lab_Launcher.pdf).
+
+Latest news, screenshots and a step-by-step overview: [juliantait.eu/otree-lab-launcher.html](https://juliantait.eu/otree-lab-launcher.html).
+
 See [docs/user_guide.md](docs/user_guide.md) for the full user guide (lab manager setup and experimenter usage).
-To clone and update studies from your lab's GitHub organisation, see [docs/github_org_sync.md](docs/github_org_sync.md).
+To clone and update studies from your lab's GitHub organisation, see [GitHub in the user guide](docs/user_guide.md#github) (lab manager setup) and [Bring your study to the lab with GitHub](docs/user_guide.md#bring-your-study-to-the-lab-with-github) (experimenters).
 
 ## What it does
 

@@ -16,6 +16,7 @@ Standard library only: Python 3 + tkinter/ttk.  No pip installs, no build step.
 from __future__ import annotations
 
 import collections
+import copy
 import datetime as _dt
 import getpass
 import json
@@ -3168,8 +3169,8 @@ class LauncherApp(object):
         self.git_update_btn.grid(row=1, column=1, sticky="ne", padx=(8, 0), pady=(8, 0))
         self._apply_github_sync_buttons()
 
-        # ...and, when the folder is a real oTree project, the app names on their
-        # own muted line beneath it (core.project_ok_apps_line).
+        # ...and, when the folder is a real oTree project, the app names beneath
+        # it, one accent pill each (core.project_ok_app_names, _draw_app_pills).
         self.app_bullets = tk.Frame(body, bg=COLORS["card"])
         self.app_bullets.grid(row=2, column=0, columnspan=2, sticky="ew", padx=(20, 0))
         self.app_bullets.grid_remove()
@@ -3354,21 +3355,62 @@ class LauncherApp(object):
         widget.bind("<Leave>", lambda _e: widget.configure(fg=COLORS["muted"]), add="+")
 
     def _set_app_bullets(self, apps):
-        """Show the project's app names on ONE muted line under the headline
-        (title-cased, comma-separated: core.project_ok_apps_line); it wraps."""
+        """Show the project's app names under the headline, each as its own bold
+        accent pill (core.project_ok_app_names, 2026-11-17); the pills wrap onto
+        further lines when the card is too narrow for all of them."""
         for child in list(self.app_bullets.winfo_children()):
             child.destroy()
-        self.app_names_label = None
+        self.app_pills = None
+        self.app_pill_names = []
+        self._app_pills_width = None
         if not apps:
             self.app_bullets.grid_remove()
             return
-        self.app_names_label = tk.Label(
-            self.app_bullets, text=core.project_ok_apps_line(apps),
-            bg=COLORS["card"], fg=COLORS["muted"], font=self.fonts.small,
-            anchor="w", justify="left", wraplength=340)
-        self.app_names_label.pack(fill="x")
+        self.app_pill_names = core.project_ok_app_names(apps)
+        self.app_pills = tk.Canvas(self.app_bullets, bg=COLORS["card"], height=1,
+                                   highlightthickness=0, bd=0)
+        self.app_pills.pack(fill="x", pady=(3, 0))
+        self.app_pills.bind("<Configure>", lambda e: self._draw_app_pills(e.width), add="+")
         self.app_bullets.grid()
+        self._draw_app_pills()
         self._wrap_project_status()
+
+    def _draw_app_pills(self, width=None):
+        """Lay the app pills out left to right, a new line when the next one does
+        not fit. Each pill: round ends (two circles + a band), soft accent fill,
+        bold accent name. Redrawn only when the width changes."""
+        canvas = getattr(self, "app_pills", None)
+        if canvas is None:
+            return
+        try:
+            if width is None:
+                width = canvas.winfo_width()
+            width = int(width) if int(width) > 1 else 340
+            if width == self._app_pills_width:
+                return
+            self._app_pills_width = width
+            canvas.delete("all")
+            font = self.fonts.small_bold
+            height = font.metrics("linespace") + 4
+            gap, row_gap, pad = 5, 4, 8
+            fill = COLORS["accent_soft"]
+            x = y = 0
+            for name in self.app_pill_names:
+                w = font.measure(name) + 2 * pad
+                if x > 0 and x + w > width:
+                    x, y = 0, y + height + row_gap
+                canvas.create_oval(x, y, x + height, y + height, fill=fill, outline=fill,
+                                   tags="app_pill")
+                canvas.create_oval(x + w - height, y, x + w, y + height, fill=fill,
+                                   outline=fill, tags="app_pill")
+                canvas.create_rectangle(x + height / 2, y, x + w - height / 2, y + height,
+                                        fill=fill, outline=fill, tags="app_pill")
+                canvas.create_text(x + w / 2, y + height / 2, text=name, font=font,
+                                   fill=COLORS["accent"], tags=("app_pill", "app_pill_text"))
+                x += w + gap
+            canvas.configure(height=y + height)
+        except (tk.TclError, AttributeError, ValueError):
+            pass
 
     # (2) Database ---------------------------------------------------------
 
@@ -6553,9 +6595,6 @@ class LauncherApp(object):
             if button is not None and button.winfo_manager():
                 room -= button.winfo_reqwidth() + 12
             self.project_status.set_wraplength(room)
-            names = getattr(self, "app_names_label", None)
-            if names is not None:
-                names.configure(wraplength=max(room - 20, 160))
         except (tk.TclError, AttributeError, ValueError):
             pass
 
@@ -7333,11 +7372,12 @@ class LauncherApp(object):
         preset = self._selected_preset()
         return str(preset.get("name", "")) if preset else ""
 
-    def _save_choice(self, mode, name, researcher, cfg, target=""):
+    def _save_choice(self, mode, name, researcher, cfg, target="", last_run=None):
         """Write through core and select what was saved. On failure nothing changed."""
         with self._store_lock:
             result = core.save_config_choice(self, mode, name, researcher, cfg, target=target,
-                                             lab_presets=self.lab_presets, keep_order=True)
+                                             lab_presets=self.lab_presets, keep_order=True,
+                                             last_run=last_run)
         if not result["ok"]:
             return result
         self.selected_index = self._index_of(result["preset"])
@@ -7786,7 +7826,7 @@ class LauncherApp(object):
 
     # -- one-click shortcut ------------------------------------------------
 
-    def save_shortcut(self, _after_save=False):
+    def save_shortcut(self, _after_save=False, on_result=None):
         """Save a LIVE one-click shortcut for the current SAVED config.
 
         The shortcut calls the launcher headlessly (``otree_lab_launcher.py
@@ -7800,6 +7840,8 @@ class LauncherApp(object):
             # check above stays the source of truth, so it is not asked twice in a row.
             if _after_save:
                 self.log(core.SHORTCUT_NEEDS_SAVE_LEAD, "warn")
+                if on_result is not None:
+                    on_result({"level": "err", "text": core.SHORTCUT_NEEDS_SAVE_LEAD})
                 return
             self.save_as_new(on_success=lambda: self.save_shortcut(_after_save=True),
                              lead=core.SHORTCUT_NEEDS_SAVE_LEAD)
@@ -7828,6 +7870,8 @@ class LauncherApp(object):
         except OSError as error:
             messagebox.showerror("Could not save shortcut", str(error), parent=self.root)
             self.log("Saving the shortcut failed: %s" % error, "err")
+            if on_result is not None:
+                on_result({"level": "err", "text": "Saving the shortcut failed: %s" % error})
             return
         # A macOS/Unix shell shortcut (.command/.sh, or a shebang script) must be
         # executable or the OS refuses to run it. Windows .vbs/.bat need no exec bit.
@@ -7841,6 +7885,11 @@ class LauncherApp(object):
         self.log("Saved one-click shortcut: %s" % target, "ok")
         self.log('Double-click it to launch the saved config "%s". The database '
                  "password is not stored in the file." % name, "muted")
+        if on_result is not None:
+            warning = shortcut.get("warning", "")
+            on_result({"level": "warn" if warning else "ok",
+                       "text": core.save_row_shortcut_line(target)
+                       + (" " + warning if warning else "")})
         if shortcut.get("warning"):
             # Saved anyway: it starts working once oTree is installed.
             self.log(shortcut["warning"], "warn")
@@ -8388,8 +8437,9 @@ class LauncherApp(object):
             save_offer=lambda: core.launch_save_offer(
                 cfg, self._selected_name(), self.presets, self.store_extra, self.lab_presets,
                 default_author()),
-            on_save_launch=lambda choice: self._save_choice(
-                choice["mode"], choice["name"], choice["researcher"], cfg, choice["target"]),
+            launched_save_offer=self._launched_save_offer,
+            on_save_config=lambda choice: self._save_row(choice, cfg),
+            on_shortcut=self._save_row_shortcut,
             on_view_block=self.show_block,
             admin_username=cfg["admin_username"],
             admin_password=cfg["admin_password"],
@@ -8397,11 +8447,45 @@ class LauncherApp(object):
             on_open_dashboard=lambda: self._reopen_dashboard(cfg),
             on_show_log=self.reveal_activity_log)
 
+    def _launched_save_offer(self):
+        """The save row on the launched screen: the settings that ran, if not saved."""
+        snap = getattr(self, "_launch_snapshot", None)
+        if not snap:
+            return None
+        return core.launch_save_offer(snap["cfg"], snap["name"], self.presets, self.store_extra,
+                                      self.lab_presets, default_author(), launched=True)
+
+    def _save_row(self, choice, cfg):
+        """The save row's Save. Before the launch it saves ``cfg`` (the settings in the
+        popup); on the launched screen the snapshot of what ran, stamped as run at that
+        launch. The launch history line stays as written (what was true at the launch)."""
+        if choice.get("launched"):
+            snap = getattr(self, "_launch_snapshot", None)
+            if not snap:
+                return {"ok": False, "message": core.SAVE_FAILED % "no launch to save"}
+            cfg, last_run = snap["cfg"], snap["at"]
+        else:
+            last_run = None
+        result = self._save_choice(choice["mode"], choice["name"], choice["researcher"], cfg,
+                                   choice.get("target", ""), last_run=last_run)
+        if result["ok"]:
+            result = dict(result, done=core.save_row_done(result, cfg, self.lab_presets))
+        return result
+
+    def _save_row_shortcut(self):
+        """The offer under "Saved as": the header's one-click shortcut export, its result
+        as {level, text} for the row, None when the file picker was cancelled."""
+        out = {}
+        self.save_shortcut(_after_save=True, on_result=out.update)
+        return out or None
+
     def _begin_launch(self, cfg):
         if self.running:
             return
         # Settings equal to another saved config ARE that config: it gets the run stamp.
         run_as = core.launch_run_name(cfg, self._selected_name(), self.presets, self.lab_presets)
+        # What ran, for the launched screen's save row (_launched_save_offer, _save_row).
+        self._launch_snapshot = {"cfg": copy.deepcopy(cfg), "name": run_as, "at": core.now_iso()}
         if run_as != self._selected_name():
             self.selected_index = self._index_of(core.saved_config_named(run_as, self.presets))
             self.refresh_dirty()
@@ -10617,8 +10701,9 @@ class LaunchBriefingDialog(object):
     def __init__(self, parent, fonts, briefing, on_okay,
                  gather_issues=None, needs_save=None, on_save=None, on_view_block=None,
                  admin_username="", admin_password="", pre_auth=False, takeover_url="",
-                 on_open_dashboard=None, on_show_log=None, save_offer=None, on_save_launch=None,
-                 tools_state=None, tools_values=None, on_change_seats=None):
+                 on_open_dashboard=None, on_show_log=None, save_offer=None, on_save_config=None,
+                 tools_state=None, tools_values=None, on_change_seats=None,
+                 launched_save_offer=None, on_shortcut=None):
         # ``tools_state(values)`` = core.launch_tools_state for this launch. Not given (or no
         # tool on): nothing is drawn for tools. ``tools_values``: what the Lab card holds
         # (the seats) and a lab session number kept from a Change. ``on_change_seats(session)``
@@ -10636,11 +10721,19 @@ class LaunchBriefingDialog(object):
         self.get_briefing = briefing if callable(briefing) else (lambda: briefing)
         self.on_okay = on_okay
         self.gather_issues = gather_issues or (lambda: [])
-        # ``save_offer()`` = core.launch_save_offer for the launched settings;
-        # ``on_save_launch(choice)`` saves them first. (needs_save / on_save are the old
-        # one-line save hint, no longer drawn; left in the signature for its callers.)
+        # The save row (one state, one renderer, before the launch and on the launched
+        # screen): ``save_offer()`` = core.launch_save_offer for these settings,
+        # ``launched_save_offer()`` the same for the settings that ran, ``on_save_config(
+        # choice)`` saves (choice["launched"]: the launch's snapshot) and returns
+        # core.save_config_choice's result plus ``done`` (core.save_row_done),
+        # ``on_shortcut()`` runs the one-click shortcut export and returns {level, text}
+        # or None (cancelled). Saving never launches; launching never saves.
+        # (needs_save / on_save are the old one-line save hint, no longer drawn; left in
+        # the signature for its callers.)
         self.save_offer = save_offer or (lambda: None)
-        self.on_save_launch = on_save_launch
+        self.launched_save_offer = launched_save_offer or (lambda: None)
+        self.on_save_config = on_save_config
+        self.on_shortcut = on_shortcut
         self._save_state = None
         self.on_view_block = on_view_block
         self.parent = parent
@@ -11693,51 +11786,29 @@ class LaunchBriefingDialog(object):
             self._fix_button(actions, "Add %s room" % add_room,
                              lambda: self._run_fix(add_room_fix)).pack(side="left", padx=(6, 0))
 
-    def _load_save_state(self):
-        """Read the offer again (an inline fix may have changed the settings). Typed values
-        survive as long as the kind of offer stays the same."""
-        offer = self.save_offer()
-        old = self._save_state
-        if old and offer and old["offer"]["kind"] == offer["kind"]:
+    def _new_save_state(self, offer, old=None):
+        """Typed values survive as long as the kind of offer stays the same."""
+        if old and old["offer"]["kind"] == offer["kind"]:
             old["offer"] = offer
-        elif offer:
-            self._save_state = {"offer": offer, "mode": core.SAVE_MODE_NEW, "error": "",
-                                "ticked": tk.BooleanVar(self.top, value=True),
-                                "name": tk.StringVar(self.top, value=offer.get("name", "")),
-                                "who": tk.StringVar(self.top, value=offer.get("researcher", ""))}
-            self._save_state["who"].trace_add("write", lambda *_a: self._save_typed())
-        else:
-            self._save_state = None
+            return old
+        return {"offer": offer, "mode": core.SAVE_MODE_NEW, "error": "", "done": None,
+                "shortcut": None,
+                "name": tk.StringVar(self.top, value=offer.get("name", "")),
+                "who": tk.StringVar(self.top, value=offer.get("researcher", ""))}
 
-    def _saving(self):
-        state = self._save_state
-        return bool(state and state["offer"]["kind"] != core.SAVE_OFFER_SAME)
+    def _load_save_state(self):
+        """Read the offer again (an inline fix may have changed the settings). A "Saved as"
+        line, or the launched screen's row, is never wiped by a re-check."""
+        old = self._save_state
+        if old and (old.get("done") or old["offer"].get("launched")):
+            return
+        offer = self.save_offer()
+        self._save_state = self._new_save_state(offer, old) if offer else None
 
-    def _save_action(self, warnings=False):
-        if not self._saving():
-            action = core.launch_save_action(None, False, "", warnings)
-        else:
-            state = self._save_state
-            action = core.launch_save_action(state["mode"], state["ticked"].get(),
-                                             state["who"].get(), warnings)
+    def _launch_action(self, warnings=False):
+        """The launch button: always a plain launch (core.launch_button_label)."""
         # A refused tool value says why at its own box; no launch until it is fixed.
-        if self._tools_bad():
-            action["enabled"] = False
-        return action
-
-    def _save_typed(self):
-        """Typing only updates the button and the reason, so the field keeps its focus."""
-        action = self._save_action(any(i.get("level") == "warn" for i in self._issues))
-        reason = getattr(self, "_save_reason", None)
-        try:
-            if reason is not None and reason.winfo_exists():
-                reason.configure(text=action["reason"])
-            button = getattr(self, "launch_button", None)
-            if button is not None and button.winfo_exists():
-                button.configure(text=action["label"],
-                                 state="normal" if action["enabled"] else "disabled")
-        except tk.TclError:
-            pass
+        return {"label": core.launch_button_label(warnings), "enabled": not self._tools_bad()}
 
     def _save_set_mode(self, mode):
         state = self._save_state
@@ -11746,55 +11817,138 @@ class LaunchBriefingDialog(object):
         if mode == core.SAVE_MODE_REPLACE and not state["who"].get().strip():
             state["who"].set(state["offer"].get("replace_researcher", ""))
         self._render_save()
-        self._render_action()
 
-    def _save_toggle(self):
-        self._save_state["error"] = ""
+    def _save_go(self):
+        """The row's own Save: before the launch it saves the form, on the launched screen
+        the settings that ran. An error stays on the row; nothing launches."""
+        state = self._save_state
+        if not state or state.get("done") or self.on_save_config is None:
+            return
+        offer = state["offer"]
+        result = self.on_save_config({
+            "mode": state["mode"], "name": state["name"].get(),
+            "researcher": state["who"].get().strip(),
+            "target": offer.get("replace_target", ""),
+            "launched": bool(offer.get("launched"))})
+        if result.get("ok"):
+            state["done"] = result["done"]
+            state["error"] = ""
+        else:
+            state["error"] = result.get("message", "")
         self._render_save()
-        self._render_action()
+        self._refit()
+
+    def _save_shortcut(self):
+        """The offer under "Saved as": the app's one-click shortcut export."""
+        state = self._save_state
+        if not state or not state.get("done") or self.on_shortcut is None:
+            return
+        result = self.on_shortcut()
+        if result:
+            state["shortcut"] = result
+            self._render_save()
+            self._refit()
+
+    def _refit(self):
+        try:
+            self.top.update_idletasks()
+            _center_on(self.parent, self.top)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _show_launched_save(self):
+        """The launched screen: the same row again, for the settings that ran, right under
+        the success line. Saved before the launch = the quiet line stays."""
+        old = self._save_state
+        if not (old and old.get("done")):
+            offer = self.launched_save_offer()
+            self._save_state = (self._new_save_state(offer, old)
+                                if offer and offer["kind"] != core.SAVE_OFFER_SAME else None)
+        try:
+            self.tools_frame.grid_remove()
+            self.save_frame.grid(row=1, column=0, sticky="ew")
+        except tk.TclError:
+            pass
+        self._render_save()
+
+    def _render_save_done(self, state, card):
+        done = state["done"]
+        box = tk.Frame(self.save_frame, bg=card, highlightthickness=1,
+                       highlightbackground=COLORS["card_line"])
+        box.grid(row=0, column=0, sticky="ew", pady=(10, 4))
+        line = tk.Frame(box, bg=card)
+        line.pack(fill="x", padx=10, pady=(7, 2))
+        tk.Label(line, text="✓", bg=card, fg=COLORS["ok"], font=self.fonts.bold).pack(side="left")
+        tk.Label(line, text=done["lead"], bg=card, fg=COLORS["text"],
+                 font=self.fonts.small).pack(side="left", padx=(5, 0))
+        self.save_done_name = tk.Label(line, text=done["name"], bg=card, fg=COLORS["text"],
+                                       font=self.fonts.small_bold)
+        self.save_done_name.pack(side="left")
+        self.save_done = line
+        self.save_shortcut_button = None
+        self.save_shortcut_result = None
+        result = state.get("shortcut")
+        if result and result.get("level") != "err":
+            self.save_shortcut_result = tk.Label(
+                box, text=result["text"], bg=card,
+                fg=COLORS["warn"] if result.get("level") == "warn" else COLORS["muted"],
+                font=self.fonts.small_bold if result.get("level") == "warn" else self.fonts.small,
+                anchor="w", justify="left", wraplength=self.WRAP - 40)
+            self.save_shortcut_result.pack(fill="x", padx=10, pady=(0, 7))
+            return
+        if done.get("shortcut_offer"):
+            offer = tk.Frame(box, bg=card)
+            offer.pack(fill="x", padx=10, pady=(0, 7))
+            tk.Label(offer, text=done["shortcut_offer"], bg=card, fg=COLORS["muted"],
+                     font=self.fonts.small).pack(side="left")
+            self.save_shortcut_button = ttk.Button(offer, text=done["shortcut_button"],
+                                                   style="Slim.TButton",
+                                                   command=self._save_shortcut)
+            self.save_shortcut_button.pack(side="left", padx=(8, 0))
+        if result:
+            self.save_shortcut_result = tk.Label(
+                box, text=result["text"], bg=card, fg=COLORS["error"], font=self.fonts.small_bold,
+                anchor="w", justify="left", wraplength=self.WRAP - 40)
+            self.save_shortcut_result.pack(fill="x", padx=10, pady=(0, 7))
 
     def _render_save(self):
         """The save row: only when something is unsaved (PRINCIPLES 13). Everything it says
-        comes from core.launch_save_offer."""
+        comes from core.launch_save_offer / core.save_row_done."""
         for child in list(self.save_frame.winfo_children()):
             child.destroy()
-        self._save_reason = None
         state = self._save_state
-        if self._launching or not state:
+        self.save_error = None
+        self.save_go = None
+        self.save_replace = None
+        if (self._launching and not getattr(self, "_launched", False)) or not state:
             return
         offer = state["offer"]
         card = COLORS["card"]
+        if state.get("done"):
+            self._render_save_done(state, card)
+            return
         if offer["kind"] == core.SAVE_OFFER_SAME:
             tk.Label(self.save_frame, text=offer["line"], bg=card, fg=COLORS["muted"],
                      font=self.fonts.small, anchor="w").grid(row=0, column=0, sticky="w", pady=(8, 2))
             return
         replacing = state["mode"] == core.SAVE_MODE_REPLACE
-        ticked = state["ticked"].get()
-        box = tk.Frame(self.save_frame, bg=card, highlightthickness=1,
-                       highlightbackground=COLORS["card_line"])
+        box = tk.Frame(self.save_frame, bg=card, highlightthickness=2 if offer.get("launched") else 1,
+                       highlightbackground=COLORS["accent"] if offer.get("launched")
+                       else COLORS["card_line"])
         box.grid(row=0, column=0, sticky="ew", pady=(10, 4))
         box.columnconfigure(1, weight=1)
-        tk.Label(box, text=offer["line"], bg=card, fg=COLORS["text"], font=self.fonts.bold,
-                 anchor="w").grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 4))
-        tick = tk.Checkbutton(box, variable=state["ticked"], command=self._save_toggle,
-                              text=offer["replace_label"] if replacing else offer["tick_label"],
-                              bg=card, fg=COLORS["text"], activebackground=card,
-                              activeforeground=COLORS["text"], selectcolor=COLORS["card"],
-                              font=self.fonts.small_bold, bd=0, highlightthickness=0)
-        tick.grid(row=1, column=0, sticky="w", padx=(10, 6))
-        self.save_tick = tick
+        self.save_line = tk.Label(box, text=offer["line"], bg=card, fg=COLORS["text"],
+                                  font=self.fonts.bold, anchor="w", justify="left",
+                                  wraplength=self.WRAP - 40)
+        self.save_line.grid(row=0, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 0))
+        self.save_note = tk.Label(box, text=offer.get("note", ""), bg=card, fg=COLORS["muted"],
+                                  font=self.fonts.small, anchor="w", justify="left",
+                                  wraplength=self.WRAP - 40)
+        self.save_note.grid(row=1, column=0, columnspan=3, sticky="w", padx=10, pady=(0, 4))
         row = 2
-        if ticked and not replacing:
-            self.save_name = ttk.Entry(box, textvariable=state["name"])
-            self.save_name.grid(row=1, column=1, sticky="ew", padx=(0, 6))
-            if offer.get("replace_target"):
-                self.save_replace = ttk.Button(
-                    box, text=offer["replace_label"], style="Slim.TButton",
-                    command=lambda: self._save_set_mode(core.SAVE_MODE_REPLACE))
-                self.save_replace.grid(row=1, column=2, sticky="e", padx=(0, 10))
-        if ticked and replacing:
+        if replacing:
             note = tk.Frame(box, bg=card)
-            note.grid(row=row, column=0, columnspan=3, sticky="ew", padx=10, pady=(6, 0))
+            note.grid(row=row, column=0, columnspan=3, sticky="ew", padx=10, pady=(2, 0))
             tk.Label(note, text=offer["replace_note"], bg=card, fg=COLORS["text"],
                      font=self.fonts.small_bold, anchor="w", justify="left",
                      wraplength=self.WRAP - 40).pack(fill="x")
@@ -11803,38 +11957,45 @@ class LaunchBriefingDialog(object):
             self.save_back.pack(fill="x", pady=(2, 0))
             self.save_back.bind("<Button-1>", lambda _e: self._save_set_mode(core.SAVE_MODE_NEW))
             row += 1
-        if ticked:
-            tk.Label(box, text=core.SAVE_RESEARCHER_LABEL, bg=card, fg=COLORS["muted"],
+        else:
+            tk.Label(box, text=core.SAVE_NAME_LABEL, bg=card, fg=COLORS["muted"],
                      font=self.fonts.small, anchor="w").grid(row=row, column=0, sticky="w",
-                                                             padx=(10, 6), pady=(6, 0))
-            self.save_who = ttk.Combobox(box, textvariable=state["who"],
-                                         values=offer.get("researchers", []))
-            self.save_who.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(0, 10), pady=(6, 0))
+                                                             padx=(10, 6), pady=(4, 0))
+            self.save_name = ttk.Entry(box, textvariable=state["name"])
+            self.save_name.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(0, 10),
+                                pady=(4, 0))
             row += 1
-            if replacing:
-                tk.Label(box, text=core.SAVE_REPLACE_RESEARCHER_HINT, bg=card, fg=COLORS["muted"],
-                         font=self.fonts.small, anchor="w").grid(row=row, column=0, columnspan=3,
-                                                                 sticky="w", padx=10, pady=(2, 0))
-                row += 1
-            self._save_reason = tk.Label(box, text="", bg=card, fg=COLORS["warn"],
-                                         font=self.fonts.small_bold, anchor="w")
-            self._save_reason.grid(row=row, column=0, columnspan=3, sticky="w", padx=10, pady=(2, 0))
+        tk.Label(box, text=core.SAVE_RESEARCHER_LABEL, bg=card, fg=COLORS["muted"],
+                 font=self.fonts.small, anchor="w").grid(row=row, column=0, sticky="w",
+                                                         padx=(10, 6), pady=(6, 0))
+        self.save_who = ttk.Combobox(box, textvariable=state["who"],
+                                     values=offer.get("researchers", []))
+        self.save_who.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(0, 10), pady=(6, 0))
+        row += 1
+        if replacing:
+            tk.Label(box, text=core.SAVE_REPLACE_RESEARCHER_HINT, bg=card, fg=COLORS["muted"],
+                     font=self.fonts.small, anchor="w").grid(row=row, column=0, columnspan=3,
+                                                             sticky="w", padx=10, pady=(2, 0))
             row += 1
-        elif offer.get("skip_note"):
-            self.save_skip = tk.Label(box, text=offer["skip_note"], bg=card, fg=COLORS["muted"],
-                                      font=self.fonts.small, anchor="w", justify="left",
-                                      wraplength=self.WRAP - 40)
-            self.save_skip.grid(row=row, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 0))
-            row += 1
-        self.save_error = None
         if state["error"]:
             self.save_error = tk.Label(box, text=state["error"], bg=card, fg=COLORS["error"],
                                        font=self.fonts.small_bold, anchor="w", justify="left",
                                        wraplength=self.WRAP - 40)
             self.save_error.grid(row=row, column=0, columnspan=3, sticky="w", padx=10, pady=(4, 0))
             row += 1
-        tk.Frame(box, bg=card, height=6).grid(row=row, column=0)
-        self._save_typed()
+        buttons = tk.Frame(box, bg=card)
+        buttons.grid(row=row, column=0, columnspan=3, sticky="w", padx=10, pady=(8, 8))
+        self.save_go = tk.Button(
+            buttons, text=offer["replace_label"] if replacing else offer["save_label"],
+            command=self._save_go, font=self.fonts.small_bold, bg=COLORS["accent"], fg="#ffffff",
+            activebackground=COLORS["accent_dark"], activeforeground="#ffffff",
+            relief="flat", bd=0, padx=12, pady=3, cursor="hand2")
+        self.save_go.pack(side="left")
+        if not replacing and offer.get("replace_target"):
+            self.save_replace = ttk.Button(
+                buttons, text=offer["replace_label"], style="Slim.TButton",
+                command=lambda: self._save_set_mode(core.SAVE_MODE_REPLACE))
+            self.save_replace.pack(side="left", padx=(8, 0))
 
     def _render_action(self):
         """The state-dependent bottom bar, the ONLY place a launch is offered:
@@ -11898,7 +12059,7 @@ class LaunchBriefingDialog(object):
             tk.Label(callout, text="%d warning%s" % (n_warn, "" if n_warn == 1 else "s"),
                      bg=COLORS["warn_soft"], fg=COLORS["warn"],
                      font=self.fonts.bold).pack(side="left", padx=(6, 12), pady=7)
-            action = self._save_action(True)
+            action = self._launch_action(True)
             okay = tk.Button(callout, text=action["label"], command=self._okay,
                              state="normal" if action["enabled"] else "disabled",
                              font=self.fonts.bold, bg=COLORS["warn"], fg="#ffffff",
@@ -11912,7 +12073,7 @@ class LaunchBriefingDialog(object):
                      font=self.fonts.bold).pack(side="left")
             tk.Label(ready, text="Ready to launch", bg=COLORS["card"], fg=COLORS["ok"],
                      font=self.fonts.bold).pack(side="left", padx=(5, 0))
-            action = self._save_action(False)
+            action = self._launch_action(False)
             okay = tk.Button(self.action, text=action["label"], command=self._okay,
                              state="normal" if action["enabled"] else "disabled",
                              font=self.fonts.bold, bg=COLORS["accent"], fg="#ffffff",
@@ -12000,19 +12161,9 @@ class LaunchBriefingDialog(object):
         if any(i.get("level") == "block" for i in self._issues):
             return
         n_warn = any(i.get("level") == "warn" for i in self._issues)
-        if not self._save_action(n_warn)["enabled"]:
+        if not self._launch_action(n_warn)["enabled"]:
             return
-        state = self._save_state
-        if self._saving() and state["ticked"].get() and self.on_save_launch is not None:
-            # Save first. A failed save says why on the row and does NOT launch.
-            result = self.on_save_launch({
-                "mode": state["mode"], "name": state["name"].get(),
-                "researcher": state["who"].get(),
-                "target": state["offer"].get("replace_target", "")})
-            if not result["ok"]:
-                state["error"] = result["message"]
-                self._render_save()
-                return
+        # A launch never saves: the save row has its own Save button.
         self._launching = True
         self._render_tool_lines()    # no way back to change anything from here
         self.on_okay()
@@ -12115,6 +12266,7 @@ class LaunchBriefingDialog(object):
                         relief="flat", bd=0, padx=16, pady=6, cursor="hand2")
                     self.open_dashboard_button.grid(row=0, column=1, sticky="e", padx=(0, 8))
                     self._show_link_checking()
+                    self._show_launched_save()
                     self.top.update_idletasks()
                     _center_on(self.parent, self.top)
                 except (tk.TclError, AttributeError):

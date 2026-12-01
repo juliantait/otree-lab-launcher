@@ -29,6 +29,7 @@ commands, the settings.py block, presets storage) is imported unchanged from
 
 from __future__ import annotations
 
+import copy
 import functools
 import getpass
 import json
@@ -393,15 +394,13 @@ def _ui_text():
         "unsaved_settings": core.UNSAVED_SETTINGS_TITLE,
         # Saving a config: the words the page needs before it has asked Python.
         "save_config_label": core.SAVE_CONFIG_LABEL,
-        "save_and_launch": core.SAVE_AND_LAUNCH_LABEL,
-        "save_and_launch_anyway": core.SAVE_AND_LAUNCH_ANYWAY_LABEL,
         "launch_plain": core.LAUNCH_PLAIN_LABEL,
         "launch_anyway": core.LAUNCH_ANYWAY_LABEL,
-        "save_needs_researcher": core.SAVE_NEEDS_RESEARCHER,
         "save_name_label": core.SAVE_NAME_LABEL,
         "save_researcher_label": core.SAVE_RESEARCHER_LABEL,
         "save_replace_hint": core.SAVE_REPLACE_RESEARCHER_HINT,
         "shortcut_needs_save": core.SHORTCUT_NEEDS_SAVE_LEAD,
+        "shortcut_saved": core.SAVE_ROW_SHORTCUT_SAVED,
         "config_history": core.CONFIG_HISTORY_LABEL,
         "config_history_note": core.CONFIG_HISTORY_NOTE,
         "config_history_empty": core.CONFIG_HISTORY_EMPTY,
@@ -434,15 +433,17 @@ def project_status(path):
     # face renders the same two lines. core.validate_project keeps the
     # parenthetical form for the activity log.
     apps_line = ""
+    app_names = []
     if level == "ok" and apps:
         message = core.project_ok_headline(len(apps))
         apps_line = core.project_ok_apps_line(apps)
+        app_names = core.project_ok_app_names(apps)      # one pill each on the page
     # Who added this folder through the GitHub dialog (this computer's clone
     # log): "added by Julian" after the folder name, the details in its tip.
     # Empty for a folder picked with Browse or a pasted path.
     added = core.project_added_by(path) if path else {"line": "", "tip": ""}
     return {"level": level, "message": message, "name": name, "apps": apps,
-            "apps_line": apps_line,
+            "apps_line": apps_line, "app_names": app_names,
             "added_by": added["line"], "added_by_tip": added["tip"],
             # Whether the Git pull button applies to this folder (a git working
             # tree that is not the launcher's own; since 2026-10-01 whatever the
@@ -1221,11 +1222,35 @@ class Api(object):
 
     @api_call
     def save_config_as(self, name, fields, author=None, mode=core.SAVE_MODE_NEW, target=""):
-        """The Save dialog: a new config, or (``mode`` replace) over ``target``. All the
-        rules are core.save_config_choice's, shared with the launch row and the Tk face."""
-        result = core.save_config_choice(
-            self, mode, name, author, fields_to_config(fields or {}), target=target,
-            lab_presets=core.lab_presets_from_store(self.store_extra))
+        """The Save dialog and the save row of Before you launch: a new config, or (``mode``
+        replace) over ``target``. All the rules are core.save_config_choice's, shared with
+        the Tk face."""
+        cfg = fields_to_config(fields or {})
+        return self._save_answer(core.save_config_choice(
+            self, mode, name, author, cfg, target=target,
+            lab_presets=core.lab_presets_from_store(self.store_extra)), cfg)
+
+    @api_call
+    def save_launched_config(self, name, author=None, mode=core.SAVE_MODE_NEW, target="",
+                             fields=None):
+        """The save row on the launched screen: saves the settings that RAN (the snapshot
+        taken at the launch, never the form as it is now) and stamps the saved config as
+        run at that launch. The launch history line is left as it was written (it records
+        what was true at the launch); the saved config's Last run says these settings ran."""
+        snap = getattr(self, "_launch_snapshot", None)
+        if not snap:
+            return {"ok": False, "message": core.SAVE_FAILED % "no launch to save"}
+        answer = self._save_answer(core.save_config_choice(
+            self, mode, name, author, snap["cfg"], target=target,
+            lab_presets=core.lab_presets_from_store(self.store_extra),
+            last_run=snap["at"]), snap["cfg"])
+        if answer.get("ok") and fields is not None:
+            # ``fields`` = the form now: clean only when it still holds what ran.
+            answer["form_matches"] = not core.configs_differ(fields_to_config(fields),
+                                                             snap["cfg"])
+        return answer
+
+    def _save_answer(self, result, cfg):
         if not result["ok"]:
             return {"ok": False, "message": result["message"]}
         # Log line is RETURNED for the page to append, not pushed via
@@ -1238,7 +1263,8 @@ class Api(object):
         return {"ok": True, "copy_id": result.get("copy_id", ""),
                 "configs": [preset_row(p) for p in self.presets],
                 "selected": result["name"], "mode": result["mode"],
-                "warning": result["warning"], "log": log}
+                "warning": result["warning"], "log": log,
+                "done": core.save_row_done(result, cfg, self._labs())}
 
     def _labs(self):
         return core.lab_presets_from_store(self.store_extra)
@@ -3346,7 +3372,7 @@ class Api(object):
         return bool(state.get("readable")) and not state.get("has_block")
 
     @api_call
-    def launch(self, fields, force=False, config_name="", save=None, tools=None):
+    def launch(self, fields, force=False, config_name="", tools=None):
         """Validate, run the pre-launch preflight, then launch on a worker thread.
 
         Validation errors and preflight failures are RETURNED to the page (which
@@ -3359,10 +3385,9 @@ class Api(object):
         work runs on a daemon thread, and only that thread streams the log and
         reports the REAL outcome via window.pywOnLaunchResult.
 
-        ``save`` (``{mode, name, researcher, target}``, from the launch row) saves THESE
-        fields first and launches under the saved name. It comes after every check, so
-        saving never gets past a blocker; a failed save returns ``save_error`` and does
-        not launch.
+        A launch never saves: the save row has its own Save button
+        (``save_config_as``), and on the launched screen ``save_launched_config`` saves
+        the snapshot kept here.
 
         ``tools`` is what was typed for the tools that are on, for this launch only
         (core.launch_tools_state). A refused value returns ``tools_error``: nothing is
@@ -3388,27 +3413,15 @@ class Api(object):
 
         answer = {"ok": True, "launching": True}
         labs = self._labs()
-        if save:
-            blockers = self._hard_block_problems(cfg, labs)
-            refused = (blockers[0] if blockers
-                       else core.launch_port_refusal(cfg) or core.running_server_problem(cfg))
-            if refused:
-                return {"ok": False, "message": refused}
-            saved = core.save_config_choice(self, save.get("mode"), save.get("name"),
-                                            save.get("researcher"), cfg,
-                                            target=save.get("target", ""), lab_presets=labs)
-            if not saved["ok"]:
-                return {"ok": False, "save_error": saved["message"]}
-            run_name = saved["name"]
-            answer["saved"] = saved["mode"]
-            answer["warning"] = saved["warning"]
-        else:
-            # config_name is the SELECTED config's identity (the page's
-            # currentConfigName); settings equal to another saved config run as that one.
-            run_name = core.launch_run_name(cfg, config_name, self.presets, labs)
-        if run_name != config_name or save:
+        # config_name is the SELECTED config's identity (the page's
+        # currentConfigName); settings equal to another saved config run as that one.
+        run_name = core.launch_run_name(cfg, config_name, self.presets, labs)
+        if run_name != config_name:
             answer["selected"] = run_name
             answer["configs"] = [preset_row(p) for p in self.presets]
+        # What ran, for the launched screen's save row (save_launched_config).
+        self._launch_snapshot = {"cfg": copy.deepcopy(cfg), "name": run_name,
+                                 "at": core.now_iso()}
         self._spawn(lambda: self._run_launch(cfg, run_name), "launch")
         return answer
 
@@ -3767,7 +3780,22 @@ class Api(object):
             payload["report"] = report
         if headline is not None:
             payload["headline"] = headline
+        if ok:
+            # The save row again on the launched screen: what ran, if it is not saved.
+            payload["save_offer"] = self._launched_save_offer()
         self._callback("pywOnLaunchResult", payload)
+
+    def _launched_save_offer(self):
+        snap = getattr(self, "_launch_snapshot", None)
+        if not snap:
+            return None
+        try:
+            return core.launch_save_offer(snap["cfg"], snap["name"], self.presets,
+                                          self.store_extra, self._labs(), self._os_user(),
+                                          launched=True)
+        except Exception:  # noqa: BLE001 - an offer must never break a launch result
+            LOG.exception("launched save offer failed")
+            return None
 
     def _remember_launch(self, cfg):
         """Stash the params the takeover 'Click here' needs to re-open the

@@ -470,6 +470,10 @@ html[data-webmode="browser"] #browseFileBtn{display:none!important}
 .study-card .statusline.ok b{color:var(--ok);font-weight:700}
 .study-card .statusline .ok-tick{font-size:12.5px;margin-right:5px}
 .study-card .proj-apps{font-size:11.5px;color:var(--muted);line-height:1.45;margin-top:2px;padding-left:17px}
+/* App packages as pills (2026-11-17, Julian: one comma line was hard to read): each
+   name bold in its own accent-tinted pill; the row wraps when there are many. */
+.study-card .proj-apps:not([hidden]){display:flex;flex-wrap:wrap;gap:4px 5px;margin-top:4px}
+.study-card .app-pill{display:inline-flex;align-items:center;font-size:11px;font-weight:700;line-height:1.5;color:var(--accent);background:rgba(var(--accent-rgb),.12);border:1px solid rgba(var(--accent-rgb),.35);border-radius:999px;padding:0 8px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .study-card .statusline .dot{display:none}
 /* The settings.py block viewer: a quiet link, last of the project's own lines, above
    the git lines (2026-11-02, out of the Settings footer). Lines up with the app names
@@ -1336,7 +1340,14 @@ pre.bl-script{margin:3px 0 0 20px;max-width:calc(100% - 20px);font-family:var(--
 .bl-save-row{display:flex;align-items:center;gap:8px;margin:6px 0 0;flex-wrap:wrap}
 .bl-save-row>label.who{min-width:70px;font-size:12.5px;color:var(--muted)}
 .bl-save-row input[type=text]{flex:1 1 200px;min-width:0}
-.bl-save-tick{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--text)}
+.bl-save-line+.bl-save-note{margin:-4px 0 4px}
+.bl-save-btns{display:flex;gap:8px;margin:9px 0 0;flex-wrap:wrap}
+.bl-save-done{margin:0;font-size:13px;color:var(--text)}
+.bl-save.done{padding:9px 14px}
+.bl-save-shortcut{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin:6px 0 0}
+.bl-save-note.warn{color:var(--warn);font-weight:600}
+.bl-save-note.err{color:var(--error,#c0392b);font-weight:600}
+.bl-save.launched{border-color:var(--accent-dim);box-shadow:0 0 0 2px var(--accent-soft,rgba(0,0,0,0))}
 .bl-save-note{font-size:12px;color:var(--muted);margin:7px 0 0}
 .bl-save-note.strong{font-weight:700;color:var(--text-strong)}
 .bl-save-note a,#saveAsBack{color:var(--accent);font-weight:600}
@@ -2489,7 +2500,7 @@ var PREVIEW_DATABASES=[
 ];
 var PREVIEW_RESEARCHERS=["A. Kowalski","J. Tait","L. Rossi","M. Researcher","P. Andersson","S. Vermeer"];
 var PREVIEW_PROJECT={name:"dictator_game",level:"ok",
-  message:"oTree project with 1 app package",apps:["dictator"],apps_line:"Dictator"};
+  message:"oTree project with 1 app package",apps:["dictator"],apps_line:"Dictator",app_names:["Dictator"]};
 var PREVIEW_PATH="C:\\experiments\\dictator_game";
 
 /* ---------------------------- helpers ---------------------------- */
@@ -2675,15 +2686,13 @@ var UI_TEXT={
   unsaved_changes:"Unsaved changes",
   unsaved_settings:"Unsaved settings",
   save_config_label:"Save config...",
-  save_and_launch:"Save and launch",
-  save_and_launch_anyway:"Save and launch anyway",
   launch_plain:"Launch",
   launch_anyway:"Launch anyway",
-  save_needs_researcher:"Type a researcher to save, or untick to launch without saving.",
   save_name_label:"Config name",
   save_researcher_label:"Researcher",
   save_replace_hint:"Goes in the edit log. The config keeps its own author.",
   shortcut_needs_save:"A shortcut needs a saved config.",
+  shortcut_saved:"Shortcut saved: %s",
   config_history:"Config edits",
   config_history_note:"A helpful record, not proof of who did it.",
   config_history_empty:"No config has been replaced or edited yet. Each Replace and each script Edit adds lines here.",
@@ -2774,7 +2783,8 @@ window.pywOnFilePicked=function(p){if(!p||!p.path)return;currentSeatFile=p.path;
 window.pywOnBatResult=function(r){if(!r)return;
   /* No oTree found when saving: still saved, but the line turns amber and says so. */
   if(r.ok)window.pywStatus(r.warning?"warn":"ok","Saved one-click shortcut: "+r.path+". Double-click it to launch this saved config; the database password is not stored in the file."+(r.warning?" "+r.warning:""));
-  else if(r.message)window.pywStatus("err",r.message);};
+  else if(r.message)window.pywStatus("err",r.message);
+  exportResultHook(r.ok?r.path:"",r.warning||"",r.ok?"":(r.message||""));};
 window.pywOnShortcutsResult=function(r){pcShortcutsResult(r);};
 /* GitHub Organisation Sync: the background clone finished. On success auto-select
    the cloned folder as the study folder (same path as a Browse pick) and clear the
@@ -3060,8 +3070,8 @@ function applyProject(p){
   line.className="statusline "+lvl;
   line.querySelector(".dot").innerHTML=lvl==="ok"?"&#9679;":(lvl==="err"?"&#9632;":(lvl==="warn"?"&#9650;":"&#9675;"));
   /* A valid project: the app names on their own muted line under the headline. */
-  var appsText=projectOkApps(p);
-  appsEl.textContent=appsText;appsEl.hidden=!appsText;
+  var appNames=projectOkApps(p);
+  appsEl.innerHTML=appPillsHtml(appNames);appsEl.hidden=!appNames.length;
   updateProjectGitPull();
   syncGitPullResult();
   renderBranchBox();
@@ -3095,7 +3105,7 @@ function renderProjectStatusMsg(p){
   var m=el("projStatusMsg");if(!m)return;
   p=p||lastProject||{};
   syncLaunchButton(p);
-  if(hasProjectFolder()&&projectOkApps(p)){
+  if(hasProjectFolder()&&projectOkApps(p).length){
     /* Valid project (2026-10-28): green tick + the BOLD green headline (core.project_ok_headline). */
     m.innerHTML='<span class="ok-tick">&#10003;</span><b>'+escapeHtml(p.message||"")+'</b>';return;
   }
@@ -3104,12 +3114,18 @@ function renderProjectStatusMsg(p){
   var parts=splitLead(noProjectText());
   m.innerHTML="<b>"+escapeHtml(parts[0])+"</b>"+(parts[1]?" "+escapeHtml(parts[1]):"");
 }
-/* The muted app-names line under a valid project's headline: core's
-   apps_line (core.project_ok_apps_line); "" for any other state. */
+/* The app names under a valid project's headline: core's app_names
+   (core.project_ok_app_names), one pill each; [] for any other state. */
 function projectOkApps(p){
   p=p||{};
-  if(p.level!=="ok"||!p.apps||!p.apps.length)return "";
-  return p.apps_line||p.apps.map(titlecase).join(", ");
+  if(p.level!=="ok"||!p.apps||!p.apps.length)return [];
+  return (p.app_names&&p.app_names.length)?p.app_names:p.apps.map(titlecase);
+}
+/* One bold accent pill per app name, escaped. */
+function appPillsHtml(names){
+  return (names||[]).map(function(n){
+    return '<span class="app-pill" title="'+escapeHtml(n)+'">'+escapeHtml(n)+'</span>';
+  }).join("");
 }
 /* Whether card 1 is in its EMPTY state: no folder chosen, no problem message. */
 function projectIsEmpty(){return !hasProjectFolder()&&!(lastProject&&lastProject.message);}
@@ -5795,12 +5811,7 @@ function doSaveAs(){
   if(!NATIVE){closeModal();window.pywStatus("","Saved (preview only).");return;}
   API.save_config_as(name,gatherFields(),author,dlg.mode,dlg.state.replace_target||"").then(function(r){applyLog(r);
     if(r&&r.ok){closeModal();
-      if(author&&dlg.mode==="new"){defaultAuthor=author;if(RESEARCHERS.indexOf(author)<0)RESEARCHERS.push(author);}
-      renderConfigList(r.configs,r.selected);currentConfigName=r.selected;
-      markFormClean();
-      if(r.warning)window.pywStatus("warn",r.warning);
-      else if(r.mode==="replace"){appendLog("ok","Replaced “"+r.selected+"”.");noticeWithUndo((UI_TEXT.undo_replaced||"Replaced “%s”.").replace("%s",r.selected),r.copy_id,r.selected);}
-      else window.pywStatus("ok","Saved “"+r.selected+"”.");
+      afterConfigSaved(r,author,dlg.mode);
       if(dlg.then)dlg.then();}
     else saveAsError((r&&r.message)||"Could not save.");});
 }
@@ -7412,7 +7423,7 @@ function showBeforeLaunch(b,issues){
   window._blInfoOpen=false;window._blCredsOpen=false;window._blEnvOpen=false;   /* the reveals start collapsed */
   window._blNoChange=false;
   window._linkCheckPending=null;
-  window._blSave=null;   /* a new popup starts from a new offer: ticked, nothing typed */
+  window._blSave=null;   /* a new popup starts from a new offer, nothing typed */
   window._blTools=null;  /* per launch: every popup starts empty */
   /* Order: what needs action first (must-fix, then warnings), then what will
      launch, then the sticky bottom bar. */
@@ -7641,73 +7652,113 @@ function blAddRoom(room){
   });
 }
 /* ---- the save row (core.launch_save_offer decides; this only renders) ----
-   Typed values survive a re-check as long as the kind of offer stays the same. */
+   A small form with its own Save button, before the launch and again on the launched
+   screen (one state, one renderer). Saving never launches; launching never saves.
+   Typed values survive a re-check as long as the kind of offer stays the same, and a
+   "Saved as" line is never wiped by a re-check. */
 window._blSave=null;
+function blSaveState(offer,old){
+  if(old&&old.offer.kind===offer.kind){old.offer=offer;return old;}
+  return {offer:offer,mode:"new",name:offer.name||"",who:offer.researcher||"",error:"",done:null,busy:false,shortcut:null};
+}
 function blLoadSaveOffer(){
   if(!NATIVE||!API||!API.launch_save_offer)return;
   API.launch_save_offer(gatherFields(),currentConfigName||"").then(function(r){
     var offer=(r&&r.offer)||null,old=window._blSave;
-    if(old&&offer&&old.offer.kind===offer.kind)old.offer=offer;
-    else window._blSave=offer?{offer:offer,mode:"new",ticked:true,name:offer.name||"",who:offer.researcher||"",error:""}:null;
+    if(old&&(old.done||old.offer.launched))return;   /* saved, or the launched row: keep it */
+    window._blSave=offer?blSaveState(offer,old):null;
     renderBlSave();renderBlActions(window._blIssues);
   });
 }
-function blSaving(){var st=window._blSave;return !!(st&&st.offer.kind!=="same");}
-/* Mirror of core.launch_save_action; a test holds the two equal. */
-function blSaveAction(mode,ticked,who,warnings){
-  if(!mode||!ticked)return {label:warnings?UI_TEXT.launch_anyway:UI_TEXT.launch_plain,enabled:true,reason:""};
-  var label=warnings?UI_TEXT.save_and_launch_anyway:UI_TEXT.save_and_launch;
-  if(mode==="new"&&!String(who||"").trim())return {label:label,enabled:false,reason:UI_TEXT.save_needs_researcher};
-  return {label:label,enabled:true,reason:""};
-}
+/* The launch button is always a plain launch (core.launch_button_label). */
 function blCurrentAction(warnings){
-  var st=window._blSave;
-  var action=blSaving()?blSaveAction(st.mode,st.ticked,st.who,warnings):blSaveAction(null,false,"",warnings);
+  var action={label:warnings?UI_TEXT.launch_anyway:UI_TEXT.launch_plain,enabled:true};
   /* A refused tool value says why at its own box; no launch until it is fixed. */
   if(blToolsBad())action.enabled=false;
   return action;
+}
+function blSaveDoneHtml(st){
+  var d=st.done,h='<div class="bl-save done'+(st.offer.launched?' launched':'')+'" id="blSaveDone"><p class="bl-save-done"><span class="ok-tick" aria-hidden="true">&#10003;</span>'+
+    escapeHtml(d.lead)+'<b>'+escapeHtml(d.name)+'</b></p>';
+  var sc=st.shortcut;
+  if(sc&&sc.level!=="err")h+='<p class="bl-save-note'+(sc.level==="warn"?' warn':'')+'" id="blSaveShortcutResult">'+escapeHtml(sc.text)+'</p>';
+  else if(d.shortcut_offer){
+    h+='<p class="bl-save-shortcut" id="blSaveShortcutOffer"><span>'+escapeHtml(d.shortcut_offer)+'</span>'+
+      '<button type="button" class="btn tiny" id="blSaveShortcutBtn" onclick="blSaveShortcut()">'+escapeHtml(d.shortcut_button)+'</button></p>';
+    if(sc)h+='<p class="bl-save-note err" id="blSaveShortcutResult">'+escapeHtml(sc.text)+'</p>';
+  }
+  return h+'</div>';
 }
 function renderBlSave(){
   var box=el("blSave");if(!box)return;
   var st=window._blSave;
   if(!st){box.innerHTML="";return;}
   var o=st.offer;
+  if(st.done){box.innerHTML=blSaveDoneHtml(st);return;}
   if(o.kind==="same"){box.innerHTML='<p class="bl-save-same" id="blSaveSame">'+escapeHtml(o.line)+'</p>';return;}
   var rep=(st.mode==="replace");
-  var h='<div class="bl-save"><div class="bl-save-line" id="blSaveLine">'+escapeHtml(o.line)+'</div>';
-  h+='<div class="bl-save-row"><label class="bl-save-tick"><input type="checkbox" id="blSaveTick"'+(st.ticked?" checked":"")+' onchange="blSaveTick(this.checked)"> <span>'+escapeHtml(rep?o.replace_label:o.tick_label)+'</span></label>';
-  if(st.ticked&&!rep){
-    h+='<input type="text" id="blSaveName" value="'+escapeHtml(st.name)+'" oninput="blSaveInput()" aria-label="'+escapeHtml(UI_TEXT.save_name_label)+'">';
-    if(o.replace_target)h+='<button type="button" class="btn tiny" id="blSaveReplace" onclick="blSaveMode(\'replace\')">'+escapeHtml(o.replace_label)+'</button>';
-  }
-  h+='</div>';
-  if(st.ticked){
-    if(rep)h+='<p class="bl-save-note strong" id="blSaveReplaceNote">'+escapeHtml(o.replace_note)+' <a href="#" id="blSaveBack" onclick="blSaveMode(\'new\');return false;">'+escapeHtml(o.back_label)+'</a></p>';
-    h+='<div class="bl-save-row"><label class="who" for="blSaveWho">'+escapeHtml(UI_TEXT.save_researcher_label)+'</label>'+
-      '<input type="text" id="blSaveWho" list="blSaveRoster" autocomplete="off" value="'+escapeHtml(st.who)+'" oninput="blSaveInput()">'+
-      '<datalist id="blSaveRoster">'+(o.researchers||[]).map(function(n){return '<option value="'+escapeHtml(n)+'">';}).join("")+'</datalist></div>';
-    if(rep)h+='<p class="bl-save-note">'+escapeHtml(UI_TEXT.save_replace_hint)+'</p>';
-    h+='<p class="bl-save-reason" id="blSaveReason" hidden></p>';
-  }else if(o.skip_note){
-    h+='<p class="bl-save-note" id="blSaveSkip">'+escapeHtml(o.skip_note)+'</p>';
-  }
+  var h='<div class="bl-save'+(o.launched?' launched':'')+'"><div class="bl-save-line" id="blSaveLine">'+escapeHtml(o.line)+'</div>'+
+    '<p class="bl-save-note" id="blSaveNote">'+escapeHtml(o.note||"")+'</p>';
+  if(rep)h+='<p class="bl-save-note strong" id="blSaveReplaceNote">'+escapeHtml(o.replace_note)+' <a href="#" id="blSaveBack" onclick="blSaveMode(\'new\');return false;">'+escapeHtml(o.back_label)+'</a></p>';
+  else h+='<div class="bl-save-row"><label class="who" for="blSaveName">'+escapeHtml(UI_TEXT.save_name_label)+'</label>'+
+    '<input type="text" id="blSaveName" value="'+escapeHtml(st.name)+'" oninput="blSaveInput()"></div>';
+  h+='<div class="bl-save-row"><label class="who" for="blSaveWho">'+escapeHtml(UI_TEXT.save_researcher_label)+'</label>'+
+    '<input type="text" id="blSaveWho" list="blSaveRoster" autocomplete="off" value="'+escapeHtml(st.who)+'" oninput="blSaveInput()">'+
+    '<datalist id="blSaveRoster">'+(o.researchers||[]).map(function(n){return '<option value="'+escapeHtml(n)+'">';}).join("")+'</datalist></div>';
+  if(rep)h+='<p class="bl-save-note">'+escapeHtml(UI_TEXT.save_replace_hint)+'</p>';
   if(st.error)h+='<div class="modal-err" id="blSaveErr">'+escapeHtml(st.error)+'</div>';
-  box.innerHTML=h+'</div>';
-  blSaveReason();
-}
-function blSaveReason(){
-  var r=el("blSaveReason"),nWarn=(window._blIssues||[]).filter(function(i){return i.level==="warn";}).length;
-  if(!r)return;
-  var text=blCurrentAction(nWarn>0).reason;r.textContent=text;r.hidden=!text;
+  h+='<div class="bl-save-btns"><button type="button" class="btn accent tiny" id="blSaveGo" data-modal-no-enter onclick="blSaveGo()"'+(st.busy?' disabled':'')+'><b>'+escapeHtml(rep?o.replace_label:o.save_label)+'</b></button>';
+  if(!rep&&o.replace_target)h+='<button type="button" class="btn tiny" id="blSaveReplace" onclick="blSaveMode(\'replace\')">'+escapeHtml(o.replace_label)+'</button>';
+  box.innerHTML=h+'</div></div>';
 }
 function blSaveInput(){
   var st=window._blSave;if(!st)return;
   if(el("blSaveName"))st.name=el("blSaveName").value;
   if(el("blSaveWho"))st.who=el("blSaveWho").value;
-  st.error="";var e=el("blSaveErr");if(e)e.remove();
-  blSaveReason();renderBlActions(window._blIssues);
+  if(st.error){st.error="";var e=el("blSaveErr");if(e)e.remove();}
 }
-function blSaveTick(on){var st=window._blSave;if(!st)return;st.ticked=!!on;st.error="";renderBlSave();renderBlActions(window._blIssues);}
+/* What every save does to the main page, from the Save dialog or the save row: the saved
+   config is now the selected one and the form is clean. */
+function afterConfigSaved(r,author,mode){
+  if(author&&mode==="new"){defaultAuthor=author;if(RESEARCHERS.indexOf(author)<0)RESEARCHERS.push(author);}
+  renderConfigList(r.configs,r.selected);currentConfigName=r.selected;
+  /* The launched screen saves what RAN: the form is clean only if it still holds that. */
+  if(r.form_matches===false)updateDirtyState();else markFormClean();
+  if(r.warning)window.pywStatus("warn",r.warning);
+  else if(r.mode==="replace"){appendLog("ok","Replaced \u201c"+r.selected+"\u201d.");noticeWithUndo((UI_TEXT.undo_replaced||"Replaced \u201c%s\u201d.").replace("%s",r.selected),r.copy_id,r.selected);}
+  else window.pywStatus("ok","Saved \u201c"+r.selected+"\u201d.");
+}
+/* The row's Save: before the launch it saves the form; on the launched screen it saves
+   the settings that ran (Python keeps that snapshot). Errors stay on the row. */
+function blSaveGo(){
+  var st=window._blSave;if(!st||st.busy||st.done||!NATIVE||!API)return;
+  blSaveInput();
+  var who=String(st.who||"").trim(),target=st.offer.replace_target||"";
+  st.busy=true;renderBlSave();
+  var call=st.offer.launched?API.save_launched_config(st.name,who,st.mode,target,gatherFields())
+                            :API.save_config_as(st.name,gatherFields(),who,st.mode,target);
+  call.then(function(r){
+    st.busy=false;applyLog(r);
+    if(r&&r.ok){afterConfigSaved(r,who,r.mode);st.done=r.done;st.error="";}
+    else st.error=(r&&r.message)||"Could not save.";
+    if(window._blSave===st){renderBlSave();renderBlActions(window._blIssues);}
+  });
+}
+/* The offer under "Saved as": the header's one-click shortcut export, same picker and
+   same result line, with the result also shown here. */
+function blSaveShortcut(){
+  var st=window._blSave;if(!st||!st.done)return;
+  onExport(true,function(res){st.shortcut=res;if(window._blSave===st)renderBlSave();});
+}
+/* The launched screen: the same row again, for the settings that ran. Saved before the
+   launch = the quiet line stays; nothing unsaved = nothing. */
+function blLaunchedSave(offer){
+  var box=el("blSave"),issues=el("blIssues");if(!box)return;
+  var old=window._blSave;
+  if(!(old&&old.done))window._blSave=(offer&&offer.kind!=="same")?blSaveState(offer,old):null;
+  if(issues&&issues.parentNode)issues.parentNode.insertBefore(box,issues.nextSibling);
+  renderBlSave();
+}
 function blSaveMode(mode){
   var st=window._blSave;if(!st)return;
   blSaveInput();st.mode=mode;
@@ -7782,15 +7833,13 @@ function blProceed(){
      result -- running or failed -- is the first thing read, not the last. */
   var nWarn=(window._blIssues||[]).filter(function(i){return i.level==="warn";}).length;
   if(!blCurrentAction(nWarn>0).enabled)return;
-  var st=window._blSave,save=null;
-  if(blSaving()&&st.ticked)save={mode:st.mode,name:st.name,researcher:st.who,target:st.offer.replace_target||""};
   var is=el("blIssues");if(is)is.innerHTML='<p class="handoff-note" id="takeoverStatus">Starting the server… this popup will confirm when it is up.</p>';
   var act=el("blActions");if(act)act.innerHTML="";
   var sv=el("blSave");if(sv)sv.innerHTML="";
   var tb=el("blTools");if(tb)tb.hidden=true;
   window._blNoChange=true;blToolsApply((window._blTools&&window._blTools.state)||{});
   el("modalTitle").textContent="Launching…";
-  doLaunch(true,save);
+  doLaunch(true);
 }
 function copyVal(id){try{navigator.clipboard.writeText(val(id));}catch(e){}}
 function togglePw2(id,btn){var i=el(id);if(i.type==="password"){i.type="text";btn.textContent="Hide";}else{i.type="password";btn.textContent="Show";}}
@@ -7798,14 +7847,14 @@ var launchDashboardUrl="";
 /* Run the launch. force=true skips the backend preflight gate (the consolidated
    screen already surfaced everything). The handoff banner is NOT set to success
    here: it stays "launching" until the real result arrives via pywOnLaunchResult. */
-function doLaunch(force,save){
+function doLaunch(force){
   if(!NATIVE||!API)return;
-  /* Pass the SELECTED config name: Python decides what the launch runs as, and saves
-     these same fields first when the save row asks for it. */
+  /* Pass the SELECTED config name: Python decides what the launch runs as. A launch
+     never saves (the save row has its own button). */
   window._launchResultSeen=false;
-  API.launch(gatherFields(),!!force,currentConfigName||"",save||null,blToolsValues()).then(handleLaunchResponse);
+  API.launch(gatherFields(),!!force,currentConfigName||"",blToolsValues()).then(handleLaunchResponse);
 }
-/* A failed save: back to the popup as it was, the reason on the row, nothing launched. */
+/* A refused tool value: back to the popup as it was, the reason at its box, nothing launched. */
 function blSaveFailed(text){
   var st=window._blSave;if(st)st.error=text;
   var tb=el("blTools");if(tb)tb.hidden=false;
@@ -7814,12 +7863,11 @@ function blSaveFailed(text){
   renderBlIssues(window._blIssues);renderBlSave();renderBlActions(window._blIssues);
 }
 function handleLaunchResponse(r){
-  if(r&&r.save_error){blSaveFailed(r.save_error);return;}
   /* A value refused at the last check: back to the popup, the reason at its own box. */
   if(r&&r.tools_error){blSaveFailed(r.tools_error);blToolsAsk();return;}
   if(r&&r.ok&&r.selected){
-    /* Saved first, or these settings ARE another saved config: the form now matches
-       that config. A result already in carries the newer rows, so keep those. */
+    /* These settings ARE another saved config: the form now matches that config. A
+       result already in carries the newer rows, so keep those. */
     currentConfigName=r.selected;
     if(r.configs&&!window._launchResultSeen)renderConfigList(r.configs,r.selected);
     markFormClean();
@@ -7847,7 +7895,8 @@ window.pywOnLaunchResult=function(res){
     window._blReport=(res&&res.report)||null;window._blHeadline=(res&&res.headline)||null;
     /* Done with this launch's selection: the next one starts empty. */
     seatPickClear();seatRowRefresh();
-    showHandoffSuccess(res.url||"",res.method||"manual");}
+    showHandoffSuccess(res.url||"",res.method||"manual");
+    blLaunchedSave(res.save_offer||null);}
   else{window._blReport=(res&&res.report)||null;window._blHeadline=null;
     showHandoffFailure((res&&res.message)||"Launch failed. See the activity log.");}
 };
@@ -7983,7 +8032,15 @@ function showBlock(text){
   window._blockText=text;
 }
 function copyBlockText(){try{navigator.clipboard.writeText(window._blockText||"");}catch(e){}}
-function onExport(afterSave){
+/* ``onResult`` (the save row): also gets the outcome, as {level, text} for the row. */
+var _exportHook=null;
+function exportResultHook(path,warning,error){
+  var hook=_exportHook;_exportHook=null;if(!hook)return;
+  if(error)hook({level:"err",text:error});
+  else if(path)hook({level:warning?"warn":"ok",text:(UI_TEXT.shortcut_saved||"Shortcut saved: %s").replace("%s",path)+(warning?" "+warning:"")});
+}
+function onExport(afterSave,onResult){
+  _exportHook=(typeof onResult==="function")?onResult:null;
   if(!NATIVE){window.pywStatus("","Save one-click shortcut is a placeholder in the preview.");return;}
   /* The shortcut runs a SAVED config by name (so no password lands in the file),
      so it needs a saved, unmodified config. Python is the source of truth and
@@ -7991,7 +8048,7 @@ function onExport(afterSave){
   API.save_shortcut(currentConfigName||"",gatherFields()).then(function(r){
     /* Python still refuses; here that opens the Save dialog and carries on afterwards. */
     if(r&&r.needs_save){
-      if(afterSave===true){window.pywStatus("warn",r.message||UI_TEXT.shortcut_needs_save);return;}
+      if(afterSave===true){window.pywStatus("warn",r.message||UI_TEXT.shortcut_needs_save);exportResultHook("","",r.message||UI_TEXT.shortcut_needs_save);return;}
       onSaveAs(function(){onExport(true);},UI_TEXT.shortcut_needs_save);return;}
     /* Browser mode: pywebview's native Save dialog is unavailable, but the
        browser-mode server runs LOCALLY, so it pops a real Save-as dialog on the
@@ -8002,11 +8059,12 @@ function onExport(afterSave){
     if(r&&r.download){
       var fname=r.filename||("otree-shortcut"+(r.ext||".bat"));
       API.save_file_dialog(r.content||"",fname,r.ext||".bat").then(function(s){
-        if(!s||!s.ok){window.pywStatus("err",(s&&s.message)||"Could not save the shortcut.");return;}
-        if(!s.path){window.pywStatus("","Save cancelled.");return;}
+        if(!s||!s.ok){window.pywStatus("err",(s&&s.message)||"Could not save the shortcut.");exportResultHook("","",(s&&s.message)||"Could not save the shortcut.");return;}
+        if(!s.path){window.pywStatus("","Save cancelled.");_exportHook=null;return;}
         /* A .command was made executable server-side, so no manual chmod needed. */
         var note=(r.ext===".command")?" It has been made executable, so it is ready to double-click.":"";
         window.pywStatus(r.warning?"warn":"ok","Saved the one-click shortcut to "+s.path+". The database password is not stored in the file."+note+(r.warning?" "+r.warning:""));
+        exportResultHook(s.path,r.warning||"","");
       });
     }
   });

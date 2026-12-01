@@ -82,7 +82,7 @@ APP_AUTHOR = "Julian Tait"
 # the once-a-day update check compares it against the latest GitHub RELEASE tag
 # (tag_name, e.g. "v1.2.0") with a small semver compare -- only a strictly greater
 # release tag counts as "newer". Bump this whenever a release is cut.
-APP_VERSION = "1.13.2"
+APP_VERSION = "1.13.3"
 
 # ---------------------------------------------------------------------------
 # The data folder (schema_version 1, release 1.5.0). data/ is fully user-owned
@@ -2518,10 +2518,17 @@ def app_display_name(name):
     return re.sub(r"[_-]+", " ", name or "").strip().title()
 
 
+def project_ok_app_names(apps):
+    """The app packages under the headline, one readable name each (2026-11-17,
+    Julian): both faces draw every name as its own bold accent pill, wrapping onto
+    further lines when there are many, e.g. ["Dictator", "Public Goods"]."""
+    return [app_display_name(a) for a in (apps or [])]
+
+
 def project_ok_apps_line(apps):
-    """The muted line under the headline: every app package, title-cased and
-    comma-separated, e.g. "Dictator, Public Goods, Trust"."""
-    return ", ".join(app_display_name(a) for a in (apps or []))
+    """The same names as one comma-separated line, e.g. "Dictator, Public Goods,
+    Trust": the pills' plain-text form (tooltips, logs, old callers)."""
+    return ", ".join(project_ok_app_names(apps))
 
 
 def find_app_packages(path):
@@ -17484,24 +17491,32 @@ SAVE_CHANGES_TITLE = "Save changes"
 SAVE_COPY_TITLE = "Save a copy as"
 SAVE_NEW_CHOICE = "Save as new"
 SAVE_REPLACE_CHOICE_NOTE = "The old version goes to Old configs."
-SAVE_OFFER_UNSAVED_LINE = "This isn't saved yet. It will be saved as:"
+# The save row of Before you launch, and again on the launched screen (Julian, 2026-12-01).
+# A small inline form with its own Save button: saving never launches, launching never
+# saves. It is about the launcher CONFIG, never the study's data ("this isn't saved yet"
+# read as if the data might be lost), so every state carries the data note under the line.
+SAVE_OFFER_UNSAVED_LINE = "This config isn't saved yet."
+SAVE_OFFER_LAUNCHED_UNSAVED_LINE = "This config isn't saved."
 SAVE_OFFER_CHANGED_LINE = "%s has unsaved changes"
+SAVE_OFFER_DATA_NOTE = "The study runs and saves its data normally either way."
+SAVE_OFFER_LAUNCHED_DATA_NOTE = "The study is running and saves its data normally either way."
 SAVE_OFFER_SAME_LINE = "Same as %s"
-SAVE_TICK_UNSAVED = "Save as"
-SAVE_TICK_CHANGED = "Save as new"
+SAVE_ROW_SAVE_LABEL = "Save"
+SAVE_ROW_NEW_LABEL = "Save as new"
+SAVE_ROW_SAVED = "Saved as %s"
+SAVE_ROW_REPLACED = "Replaced %s"
+SAVE_ROW_SHORTCUT_OFFER = "Make a one-click shortcut to launch it?"
+SAVE_ROW_SHORTCUT_BUTTON = "Save shortcut..."
+SAVE_ROW_SHORTCUT_SAVED = "Shortcut saved: %s"
 SAVE_REPLACE_LABEL = "Replace %s"
 SAVE_REPLACE_NOTE = ("Will replace %s. Its one-click shortcut will run these settings too. "
                      "The old version goes to Old configs.")
 SAVE_BACK_LABEL = "Save as new instead"
-SAVE_SKIP_NOTE = "The one-click shortcut and the next session keep the saved version."
 SAVE_NAME_LABEL = "Config name"
 SAVE_RESEARCHER_LABEL = "Researcher"
 SAVE_REPLACE_RESEARCHER_HINT = "Goes in the edit log. The config keeps its own author."
-SAVE_AND_LAUNCH_LABEL = "Save and launch"
-SAVE_AND_LAUNCH_ANYWAY_LABEL = "Save and launch anyway"
 LAUNCH_PLAIN_LABEL = "Launch"
 LAUNCH_ANYWAY_LABEL = "Launch anyway"
-SAVE_NEEDS_RESEARCHER = "Type a researcher to save, or untick to launch without saving."
 SAVE_DIALOG_NEEDS_RESEARCHER = "Type a researcher. A saved config needs one."
 SAVE_NEEDS_NAME = "Give the config a name."
 SAVE_NAME_TAKEN = 'A config called "%s" already exists. Pick another name, or use Replace.'
@@ -17641,10 +17656,15 @@ def _save_form_state(kind, fields, preset, presets, extra, os_user):
     }
 
 
-def launch_save_offer(fields, config_name, presets, extra=None, lab_presets=None, os_user=""):
-    """What Before you launch shows about saving, for both faces. None = nothing:
+def launch_save_offer(fields, config_name, presets, extra=None, lab_presets=None, os_user="",
+                      launched=False):
+    """What the save row says, for both faces, before the launch and (``launched``) on the
+    launched screen, where it offers to save the settings that ran. None = nothing:
     a saved config unedited (PRINCIPLES 13), or no folder chosen yet (the launch is
-    blocked by that anyway; the row appears once a folder is chosen)."""
+    blocked by that anyway; the row appears once a folder is chosen).
+
+    The row is a small form with its own Save button. Saving goes through
+    save_config_choice and never launches; launching never saves."""
     preset = saved_config_named(config_name, presets)
     if preset is not None and not launch_differs_from_config(fields, preset, lab_presets):
         return None
@@ -17653,27 +17673,52 @@ def launch_save_offer(fields, config_name, presets, extra=None, lab_presets=None
     same = identical_saved_config(fields, presets, lab_presets, skip=preset)
     if same is not None:
         return {"kind": SAVE_OFFER_SAME, "same_as": same.get("name", ""),
-                "line": SAVE_OFFER_SAME_LINE % same.get("name", "")}
+                "line": SAVE_OFFER_SAME_LINE % same.get("name", ""), "launched": bool(launched)}
     kind = SAVE_OFFER_CHANGED if preset is not None else SAVE_OFFER_UNSAVED
     offer = _save_form_state(kind, fields, preset, presets, extra, os_user)
-    offer["line"] = (SAVE_OFFER_CHANGED_LINE % preset.get("name", "") if preset is not None
-                     else SAVE_OFFER_UNSAVED_LINE)
-    offer["tick_label"] = SAVE_TICK_CHANGED if preset is not None else SAVE_TICK_UNSAVED
-    offer["skip_note"] = SAVE_SKIP_NOTE if preset is not None else ""
+    if preset is not None:
+        offer["line"] = SAVE_OFFER_CHANGED_LINE % preset.get("name", "")
+    else:
+        offer["line"] = SAVE_OFFER_LAUNCHED_UNSAVED_LINE if launched else SAVE_OFFER_UNSAVED_LINE
+    offer["note"] = SAVE_OFFER_LAUNCHED_DATA_NOTE if launched else SAVE_OFFER_DATA_NOTE
+    offer["save_label"] = SAVE_ROW_NEW_LABEL if preset is not None else SAVE_ROW_SAVE_LABEL
+    offer["launched"] = bool(launched)
     return offer
 
 
-def launch_save_action(mode, ticked, researcher, warnings=False):
-    """The launch button under the save row: what it says and whether it may be
-    pressed. ``mode`` None = no row. The page mirrors this rule in blSaveAction; a test
-    holds the two equal."""
-    plain = LAUNCH_ANYWAY_LABEL if warnings else LAUNCH_PLAIN_LABEL
-    if not mode or not ticked:
-        return {"label": plain, "enabled": True, "reason": ""}
-    label = SAVE_AND_LAUNCH_ANYWAY_LABEL if warnings else SAVE_AND_LAUNCH_LABEL
-    if mode == SAVE_MODE_NEW and not str(researcher or "").strip():
-        return {"label": label, "enabled": False, "reason": SAVE_NEEDS_RESEARCHER}
-    return {"label": label, "enabled": True, "reason": ""}
+def save_row_shortcut_shown(fields, lab_presets=None):
+    """Whether the save row offers a one-click shortcut after a save. The same rule as
+    the launch summary's port note: a lab's shortcuts are made for its default port, so
+    a config on another port of a real lab gets no offer."""
+    c = normalize_config(fields or {})
+    lab = c.get("lab")
+    if lab in (LAB_CUSTOM, LAB_LOCAL):
+        return True
+    port = (c.get("port") or "8000").strip()
+    return port == lab_default_port(lab, _presets_or_default(lab_presets))
+
+
+def save_row_done(result, fields=None, lab_presets=None):
+    """The quiet line that replaces the save row after a save (``result`` from
+    save_config_choice), with the shortcut offer under it. ``lead`` + bold ``name`` is
+    ``text``; the faces bold the name."""
+    template = SAVE_ROW_REPLACED if result.get("mode") == SAVE_MODE_REPLACE else SAVE_ROW_SAVED
+    name = str(result.get("name", ""))
+    shown = save_row_shortcut_shown(fields, lab_presets) if fields is not None else True
+    return {"text": template % name, "lead": template.split("%s")[0], "name": name,
+            "shortcut_offer": SAVE_ROW_SHORTCUT_OFFER if shown else "",
+            "shortcut_button": SAVE_ROW_SHORTCUT_BUTTON if shown else ""}
+
+
+def save_row_shortcut_line(path):
+    """What the row says once the shortcut is written."""
+    return SAVE_ROW_SHORTCUT_SAVED % path
+
+
+def launch_button_label(warnings=False):
+    """The launch button under the save row: always a plain launch (saving is the row's
+    own button)."""
+    return LAUNCH_ANYWAY_LABEL if warnings else LAUNCH_PLAIN_LABEL
 
 
 def save_dialog_state(fields, config_name, presets, extra=None, lab_presets=None, os_user="",
@@ -17717,7 +17762,7 @@ def config_save_problem(mode, name, researcher, presets, target="", fields=None)
 
 
 def save_config_choice(host, mode, name, researcher, fields, target="", lab_presets=None,
-                       keep_order=False):
+                       keep_order=False, last_run=None):
     """Save the form as a new config, or over ``target``, through the host's locked store
     save, so no other config can be lost. ``host`` is either face: it has ``presets``,
     ``store_extra`` and ``_mutate_store``.
@@ -17726,6 +17771,9 @@ def save_config_choice(host, mode, name, researcher, fields, target="", lab_pres
     name, author and dates, moves a full copy of the old version into Old configs
     FIRST (no copy, no replace), and writes a line to the edit log; a log failure never
     blocks the save and comes back as ``warning``.
+
+    ``last_run`` (the launched screen's save: ``fields`` is the snapshot of that launch)
+    stamps the saved config as run then, in the same write: those exact settings ran.
 
     Returns ``{"ok", "message", "name", "mode", "warning", "preset"}``."""
     mode = SAVE_MODE_REPLACE if mode == SAVE_MODE_REPLACE else SAVE_MODE_NEW
@@ -17761,6 +17809,8 @@ def save_config_choice(host, mode, name, researcher, fields, target="", lab_pres
             state["old"] = old
             preset.clear()
             preset.update(fresh)
+        if last_run:
+            preset["last_run"] = last_run
         state["preset"] = preset
         return ""
 
